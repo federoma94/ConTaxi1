@@ -9,6 +9,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Estrai progetto dallo zip
+        run: |
+          ls -la
+          unzip -o -q "ConTaxi_V1.0.zip" -x ".github/*"
+          ls -la
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
