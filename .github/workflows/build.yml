@@ -26,20 +26,27 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Mostra struttura repository
+      - name: Trova la cartella del progetto
+        id: proj
         run: |
-          pwd
-          ls -la
-          ls -la app || true
+          f=$(find . -name settings.gradle -not -path '*/node_modules/*' | head -n1)
+          if [ -z "$f" ]; then
+            echo "settings.gradle non trovato. Contenuto del repository:"
+            ls -laR | head -50
+            exit 1
+          fi
+          dir=$(dirname "$f")
+          echo "Progetto in: $dir"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
 
-      # Android SDK (platform 35) e' gia' preinstallato su ubuntu-latest
       - name: Build debug APK
+        working-directory: ${{ steps.proj.outputs.dir }}
         run: gradle assembleDebug --console=plain
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: ConTaxi-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: ${{ steps.proj.outputs.dir }}/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 30
