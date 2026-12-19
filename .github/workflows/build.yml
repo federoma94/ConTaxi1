@@ -1,16 +1,27 @@
-name: APK
-on: [push, workflow_dispatch]
+name: build
+on:
+  push:
+  workflow_dispatch:
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: unzip -o ConTaxi_V1.0.zip
-      - run: echo "dependencies { implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22') }" >> app/build.gradle
+
       - uses: actions/setup-java@v4
-        with: {distribution: temurin, java-version: '17'}
+        with:
+          distribution: temurin
+          java-version: '17'
+
       - uses: gradle/actions/setup-gradle@v4
-        with: {gradle-version: '8.9'}
-      - run: gradle assembleDebug
+        with:
+          gradle-version: '8.9'
+
+      - name: Build APK
+        run: gradle assembleDebug
+
       - uses: actions/upload-artifact@v4
-        with: {name: ConTaxi-apk, path: app/build/outputs/apk/debug/app-debug.apk}
+        with:
+          name: ConTaxi-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
