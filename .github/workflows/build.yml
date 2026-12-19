@@ -1,50 +1,55 @@
 name: Build APK da ZIP
 
 # Parte ad ogni push che cambia uno zip o questo file, oppure a mano da Actions > Run workflow.
+# Serve soltanto lo zip del sito (contaxi-pwa.zip): il contenitore Android con microfono e impronta
+# è incluso qui sotto e viene creato ad ogni build.
 on:
   push:
     paths:
-      - '*.zip'
+      - '**.zip'
       - '.github/workflows/build.yml'
   workflow_dispatch:
     inputs:
       zip:
-        description: 'Nome dello zip da compilare (vuoto = l''ultima versione ConTaxi-Android*.zip)'
+        description: 'Percorso dello zip del sito (vuoto = lo trova da solo)'
         required: false
         default: ''
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
 
     steps:
       - name: Scarica il repository
         uses: actions/checkout@v4
 
-      - name: Trova e decomprimi lo zip
-        id: unzip
+      - name: Trova e decomprimi lo zip del sito
+        id: web
         run: |
           ZIP="${{ github.event.inputs.zip }}"
           if [ -z "$ZIP" ]; then
-            ZIP="$(ls ConTaxi-Android*.zip 2>/dev/null | sort -V | tail -n 1)"
+            while IFS= read -r z; do
+              if unzip -Z1 "$z" 2>/dev/null | grep -qE '(^|/)manifest\.webmanifest$'; then ZIP="$z"; fi
+            done < <(find . -maxdepth 3 -iname '*.zip' -not -path './.git/*' | sort -V)
           fi
-          if [ -z "$ZIP" ] || [ ! -f "$ZIP" ]; then
-            echo "::error::Nessuno zip ConTaxi-Android*.zip trovato nella root del repository"
+          rm -rf site
+          if [ -n "$ZIP" ] && [ -f "$ZIP" ]; then
+            echo "Uso lo zip: $ZIP"
+            mkdir site && unzip -q "$ZIP" -d site
+            INDEX="$(find site -maxdepth 3 -name index.html | head -n 1)"
+          elif [ -f index.html ]; then
+            echo "Nessuno zip: uso i file del sito nella root del repository"
+            mkdir site && cp -r . site/ 2>/dev/null || true
+            INDEX="site/index.html"
+          fi
+          if [ -z "$INDEX" ] || [ ! -f "$INDEX" ]; then
+            echo "::error::Non trovo lo zip del sito (con index.html e manifest.webmanifest). File presenti:"
+            find . -maxdepth 3 -not -path './.git/*' | head -n 60
             exit 1
           fi
-          echo "Uso lo zip: $ZIP"
-          rm -rf project && mkdir project
-          unzip -q "$ZIP" -d project
-          # il progetto può stare nella root dello zip o dentro una sola cartella
-          ROOT="$(dirname "$(find project -maxdepth 3 -name settings.gradle | head -n 1)")"
-          if [ -z "$ROOT" ] || [ ! -f "$ROOT/settings.gradle" ]; then
-            echo "::error::settings.gradle non trovato nello zip"
-            exit 1
-          fi
-          echo "root=$ROOT" >> "$GITHUB_OUTPUT"
-          echo "zip=$ZIP" >> "$GITHUB_OUTPUT"
-          echo "Progetto in: $ROOT"
+          echo "dir=$(dirname "$INDEX")" >> "$GITHUB_OUTPUT"
+          echo "Sito in: $(dirname "$INDEX")"
 
       - name: Installa Java 17
         uses: actions/setup-java@v4
@@ -62,14 +67,366 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Crea il progetto Android con il sito dentro
+        env:
+          WEB: ${{ steps.web.outputs.dir }}
+        run: |
+          mkdir -p android/app/src/main/java/it/contaxi/app android/app/src/main/assets/www android/app/src/main/res
+          cat > android/settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }
+          rootProject.name = 'Contaxi'
+          include ':app'
+          EOF
+          cat > android/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.7.3' apply false
+          }
+          EOF
+          cat > android/gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          EOF
+          cat > android/app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+          }
+
+          android {
+              namespace 'it.contaxi.app'
+              compileSdk 35
+
+              defaultConfig {
+                  applicationId 'it.contaxi.app2'
+                  minSdk 23
+                  targetSdk 35
+                  versionCode Integer.parseInt((project.findProperty('vCode') ?: '7').toString())
+                  versionName (project.findProperty('vName') ?: '1.7').toString()
+              }
+
+              signingConfigs {
+                  debug {
+                      storeFile file('contaxi.keystore')
+                      storePassword 'contaxi123'
+                      keyAlias 'contaxi'
+                      keyPassword 'contaxi123'
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+
+          dependencies {
+              implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')
+              implementation 'androidx.biometric:biometric:1.1.0'
+              implementation 'androidx.core:core:1.13.1'
+          }
+          EOF
+          cat > android/app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.RECORD_AUDIO" />
+              <uses-feature android:name="android.hardware.fingerprint" android:required="false" />
+
+              <queries>
+                  <intent><action android:name="android.speech.RecognitionService" /></intent>
+              </queries>
+
+              <application
+                  android:allowBackup="false"
+                  android:label="ConTaxi"
+                  android:icon="@mipmap/ic_launcher"
+                  android:roundIcon="@mipmap/ic_launcher_round"
+                  android:theme="@android:style/Theme.Material.NoActionBar"
+                  android:usesCleartextTraffic="false"
+                  android:supportsRtl="true">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:screenOrientation="portrait"
+                      android:configChanges="keyboard|keyboardHidden|orientation|screenSize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+          cat > android/app/src/main/java/it/contaxi/app/MainActivity.java <<'EOF'
+          package it.contaxi.app;
+
+          import android.Manifest;
+          import androidx.fragment.app.FragmentActivity;
+          import android.content.Intent;
+          import android.content.pm.PackageManager;
+          import android.os.Bundle;
+          import android.speech.RecognizerIntent;
+          import android.speech.RecognitionListener;
+          import android.speech.SpeechRecognizer;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import android.net.Uri;
+          import android.view.Window;
+          import android.view.WindowManager;
+          import android.graphics.Color;
+          import androidx.biometric.BiometricManager;
+          import androidx.biometric.BiometricPrompt;
+          import androidx.core.content.ContextCompat;
+          import java.util.ArrayList;
+          import java.util.Locale;
+          import java.util.concurrent.Executor;
+
+          public class MainActivity extends FragmentActivity {
+              private WebView webView;
+              private static final int AUDIO_PERMISSION = 41;
+              private boolean waitingForVoice = false;
+
+              @Override public void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  getWindow().requestFeature(Window.FEATURE_NO_TITLE);
+                  getWindow().setStatusBarColor(Color.rgb(14,17,23));
+                  getWindow().setNavigationBarColor(Color.rgb(22,27,34));
+                  getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+                  webView = new WebView(this);
+                  webView.setBackgroundColor(Color.rgb(14,17,23));
+                  WebSettings settings = webView.getSettings();
+                  settings.setJavaScriptEnabled(true);
+                  settings.setDomStorageEnabled(true);
+                  settings.setDatabaseEnabled(true);
+                  settings.setAllowFileAccess(true);
+                  settings.setAllowContentAccess(false);
+                  settings.setAllowFileAccessFromFileURLs(false);
+                  settings.setAllowUniversalAccessFromFileURLs(false);
+                  settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+                  settings.setMediaPlaybackRequiresUserGesture(true);
+                  webView.addJavascriptInterface(new NativeBridge(), "AndroidConTaxi");
+                  webView.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public boolean shouldOverrideUrlLoading(WebView view, android.webkit.WebResourceRequest request) {
+                          Uri uri = request.getUrl();
+                          // L'app carica esclusivamente il contenuto locale incluso nell'APK.
+                          return !"file".equalsIgnoreCase(uri.getScheme())
+                                  || !"/android_asset/www/index.html".equals(uri.getPath());
+                      }
+                  });
+                  setContentView(webView);
+                  webView.loadUrl("file:///android_asset/www/index.html");
+              }
+
+              private void js(String script) {
+                  runOnUiThread(() -> { if (webView != null) webView.evaluateJavascript(script, null); });
+              }
+
+              public class NativeBridge {
+                  @JavascriptInterface public boolean canUseBiometric() {
+                      int authenticators = BiometricManager.Authenticators.BIOMETRIC_WEAK | BiometricManager.Authenticators.DEVICE_CREDENTIAL;
+                      return BiometricManager.from(MainActivity.this).canAuthenticate(authenticators) == BiometricManager.BIOMETRIC_SUCCESS;
+                  }
+                  @JavascriptInterface public void authenticateBiometric() {
+                      runOnUiThread(() -> {
+                          int authenticators = BiometricManager.Authenticators.BIOMETRIC_WEAK | BiometricManager.Authenticators.DEVICE_CREDENTIAL;
+                          if (BiometricManager.from(MainActivity.this).canAuthenticate(authenticators) != BiometricManager.BIOMETRIC_SUCCESS) {
+                              js("window.onNativeBiometricResult(false,'Configura impronta o blocco schermo nelle impostazioni Android')");
+                              return;
+                          }
+                          Executor executor = ContextCompat.getMainExecutor(MainActivity.this);
+                          BiometricPrompt prompt = new BiometricPrompt(MainActivity.this, executor, new BiometricPrompt.AuthenticationCallback() {
+                              @Override public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) { js("window.onNativeBiometricResult(true,'')"); }
+                              @Override public void onAuthenticationError(int code, CharSequence message) { js("window.onNativeBiometricResult(false,'Autenticazione annullata: usa il PIN')"); }
+                              @Override public void onAuthenticationFailed() { js("window.onNativeBiometricResult(false,'Impronta non riconosciuta, riprova')"); }
+                          });
+                          BiometricPrompt.PromptInfo info = new BiometricPrompt.PromptInfo.Builder()
+                              .setTitle("Sblocca ConTaxi")
+                              .setSubtitle("Usa impronta digitale o blocco schermo")
+                              .setAllowedAuthenticators(authenticators)
+                              .build();
+                          prompt.authenticate(info);
+                      });
+                  }
+                  @JavascriptInterface public void cancelVoiceRecognition() {
+                      runOnUiThread(() -> stopVoice());
+                  }
+                  @JavascriptInterface public void startVoiceRecognition() {
+                      runOnUiThread(() -> {
+                          if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                              waitingForVoice = true;
+                              requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, AUDIO_PERMISSION);
+                          } else launchVoice();
+                      });
+                  }
+              }
+
+              private SpeechRecognizer recognizer;
+
+              private void stopVoice() {
+                  if (recognizer != null) {
+                      recognizer.cancel();
+                      recognizer.destroy();
+                      recognizer = null;
+                  }
+              }
+
+              private void launchVoice() {
+                  stopVoice();
+                  if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+                      js("window.onNativeSpeechError('Riconoscimento vocale non disponibile')");
+                      return;
+                  }
+                  final SpeechRecognizer current = SpeechRecognizer.createSpeechRecognizer(this);
+                  recognizer = current;
+                  current.setRecognitionListener(new RecognitionListener() {
+                      @Override public void onResults(Bundle data) {
+                          if (recognizer != current) return;
+                          ArrayList<String> results = data.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                          stopVoice();
+                          if (results != null && !results.isEmpty()) js("window.onNativeSpeechResult(" + org.json.JSONObject.quote(results.get(0)) + ")");
+                          else js("window.onNativeSpeechError('Non ho sentito nulla')");
+                      }
+                      @Override public void onError(int error) {
+                          if (recognizer != current) return;
+                          stopVoice();
+                          String message = error == SpeechRecognizer.ERROR_NETWORK || error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT
+                                  ? "Serve internet per la voce" : "Non ho capito, riprova";
+                          js("window.onNativeSpeechError('" + message + "')");
+                      }
+                      @Override public void onReadyForSpeech(Bundle params) {}
+                      @Override public void onBeginningOfSpeech() {}
+                      @Override public void onRmsChanged(float value) {}
+                      @Override public void onBufferReceived(byte[] buffer) {}
+                      @Override public void onEndOfSpeech() {}
+                      @Override public void onPartialResults(Bundle results) {}
+                      @Override public void onEvent(int type, Bundle params) {}
+                  });
+                  Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                  intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                  intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "it-IT");
+                  intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+                  current.startListening(intent);
+              }
+
+              @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+                  super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+                  if (requestCode == AUDIO_PERMISSION && waitingForVoice) {
+                      waitingForVoice = false;
+                      if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) launchVoice();
+                      else js("window.onNativeSpeechError('Per dettare la corsa devi consentire l’accesso al microfono')");
+                  }
+              }
+
+              @Override protected void onStop() {
+                  if (recognizer != null) {
+                      stopVoice();
+                      js("window.onNativeSpeechError('Dettatura annullata')");
+                  }
+                  super.onStop();
+              }
+
+              @Override protected void onDestroy() {
+                  stopVoice();
+                  if (webView != null) {
+                      webView.stopLoading();
+                      webView.loadUrl("about:blank");
+                      webView.removeAllViews();
+                      webView.destroy();
+                      webView = null;
+                  }
+                  super.onDestroy();
+              }
+
+              @Override public void onBackPressed() {
+                  if (webView != null && webView.canGoBack()) webView.goBack(); else super.onBackPressed();
+              }
+          }
+          EOF
+          base64 -d > android/app/contaxi.keystore <<'EOF'
+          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
+          NgICJxA=
+          EOF
+
+          cp "$WEB/index.html" android/app/src/main/assets/www/
+          for f in manifest.webmanifest sw.js icon-180.png icon-192.png icon-512.png icon-maskable-512.png; do
+            [ -f "$WEB/$f" ] && cp "$WEB/$f" android/app/src/main/assets/www/ || true
+          done
+          python3 -m pip install --quiet --break-system-packages pillow || python3 -m pip install --quiet pillow
+          python3 - <<'PY'
+          import os
+          from PIL import Image, ImageDraw
+          w = os.environ['WEB']
+          src = next((os.path.join(w, n) for n in ('icon-maskable-512.png', 'icon-512.png') if os.path.exists(os.path.join(w, n))), None)
+          if not src:
+              raise SystemExit('Nessuna icona (icon-512.png) nello zip del sito')
+          im = Image.open(src).convert('RGBA')
+          for d, s in {'mdpi': 48, 'hdpi': 72, 'xhdpi': 96, 'xxhdpi': 144, 'xxxhdpi': 192}.items():
+              p = f'android/app/src/main/res/mipmap-{d}'
+              os.makedirs(p, exist_ok=True)
+              r = im.resize((s, s), Image.LANCZOS)
+              r.save(f'{p}/ic_launcher.png')
+              m = Image.new('L', (s, s), 0)
+              ImageDraw.Draw(m).ellipse((0, 0, s - 1, s - 1), fill=255)
+              o = Image.new('RGBA', (s, s), (0, 0, 0, 0))
+              o.paste(r, (0, 0), m)
+              o.save(f'{p}/ic_launcher_round.png')
+          print('Icone create da', src)
+          PY
+
+
       - name: Compila l'APK
-        working-directory: ${{ steps.unzip.outputs.root }}
-        run: gradle assembleDebug --no-daemon --stacktrace
+        working-directory: android
+        run: gradle assembleDebug --no-daemon --stacktrace -PvCode=$((100 + ${{ github.run_number }})) -PvName=1.7.${{ github.run_number }}
 
       - name: Carica l'APK
         uses: actions/upload-artifact@v4
         with:
           name: ConTaxi-apk
-          path: ${{ steps.unzip.outputs.root }}/app/build/outputs/apk/debug/*.apk
+          path: android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 30
