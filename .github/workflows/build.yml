@@ -24,28 +24,34 @@ jobs:
       - name: Scarica il repository
         uses: actions/checkout@v4
 
-      - name: Trova e decomprimi lo zip del sito
+      - name: Trova il sito (zip oppure cartella)
         id: web
         run: |
           ZIP="${{ github.event.inputs.zip }}"
+          PREF=""
           if [ -z "$ZIP" ]; then
+            # qualunque zip del repository che contenga index.html (escluso un progetto Android)
             while IFS= read -r z; do
-              if unzip -Z1 "$z" 2>/dev/null | grep -qE '(^|/)manifest\.webmanifest$'; then ZIP="$z"; fi
-            done < <(find . -maxdepth 3 -iname '*.zip' -not -path './.git/*' | sort -V)
+              L="$(unzip -Z1 "$z" 2>/dev/null)" || continue
+              if echo "$L" | grep -qE '(^|/)index\.html$' && ! echo "$L" | grep -q 'settings\.gradle'; then
+                ZIP="$z"
+                echo "$L" | grep -qE '(^|/)manifest\.webmanifest$' && PREF="$z"
+              fi
+            done < <(find . -iname '*.zip' -not -path './.git/*' | sort -V)
+            [ -n "$PREF" ] && ZIP="$PREF"
           fi
-          rm -rf site
+          INDEX=""
           if [ -n "$ZIP" ] && [ -f "$ZIP" ]; then
             echo "Uso lo zip: $ZIP"
-            mkdir site && unzip -q "$ZIP" -d site
-            INDEX="$(find site -maxdepth 3 -name index.html | head -n 1)"
-          elif [ -f index.html ]; then
-            echo "Nessuno zip: uso i file del sito nella root del repository"
-            mkdir site && cp -r . site/ 2>/dev/null || true
-            INDEX="site/index.html"
+            rm -rf site && mkdir site && unzip -q "$ZIP" -d site
+            INDEX="$(find site -name index.html | head -n 1)"
+          else
+            echo "Nessuno zip: cerco una cartella con index.html nel repository"
+            INDEX="$(find . -name index.html -not -path './.git/*' -not -path './android/*' | head -n 1)"
           fi
           if [ -z "$INDEX" ] || [ ! -f "$INDEX" ]; then
-            echo "::error::Non trovo lo zip del sito (con index.html e manifest.webmanifest). File presenti:"
-            find . -maxdepth 3 -not -path './.git/*' | head -n 60
+            LIST="$(find . -not -path './.git' -not -path './.git/*' | head -n 60 | tr '\n' ' ')"
+            echo "::error title=Sito non trovato::Non trovo uno zip con index.html né una cartella con index.html. File presenti nel repository: $LIST"
             exit 1
           fi
           echo "dir=$(dirname "$INDEX")" >> "$GITHUB_OUTPUT"
