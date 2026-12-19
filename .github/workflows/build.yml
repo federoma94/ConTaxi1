@@ -26,16 +26,22 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Trova la cartella del progetto
+      - name: Estrai lo zip del progetto
         id: proj
         run: |
-          f=$(find . -name settings.gradle -not -path '*/node_modules/*' | head -n1)
+          zip=$(find . -maxdepth 2 -iname '*.zip' -not -path './.git/*' | head -n1)
+          if [ -z "$zip" ]; then
+            echo "Nessuno zip trovato:"; ls -la; exit 1
+          fi
+          echo "Zip: $zip"
+          mkdir -p "$RUNNER_TEMP/src"
+          unzip -q -o "$zip" -d "$RUNNER_TEMP/src"
+          f=$(find "$RUNNER_TEMP/src" -name settings.gradle | head -n1)
           if [ -z "$f" ]; then
-            echo "settings.gradle non trovato. Contenuto del repository:"
-            ls -laR | head -50
-            exit 1
+            echo "settings.gradle non trovato nello zip:"; ls -R "$RUNNER_TEMP/src" | head -50; exit 1
           fi
           dir=$(dirname "$f")
+          chmod +x "$dir/gradlew" || true
           echo "Progetto in: $dir"
           echo "dir=$dir" >> "$GITHUB_OUTPUT"
 
