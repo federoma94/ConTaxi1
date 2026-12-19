@@ -1,10 +1,17 @@
-name: Build APK
+name: Build APK da ZIP
 
+# Parte ad ogni push che cambia uno zip o questo file, oppure a mano da Actions > Run workflow.
 on:
   push:
-    branches: [main, master]
-  pull_request:
+    paths:
+      - '*.zip'
+      - '.github/workflows/build.yml'
   workflow_dispatch:
+    inputs:
+      zip:
+        description: 'Nome dello zip da compilare (vuoto = l''ultima versione ConTaxi-Android*.zip)'
+        required: false
+        default: ''
 
 jobs:
   build:
@@ -12,47 +19,57 @@ jobs:
     timeout-minutes: 30
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v5
+      - name: Scarica il repository
+        uses: actions/checkout@v4
 
-      - name: Setup JDK 17
-        uses: actions/setup-java@v5
+      - name: Trova e decomprimi lo zip
+        id: unzip
+        run: |
+          ZIP="${{ github.event.inputs.zip }}"
+          if [ -z "$ZIP" ]; then
+            ZIP="$(ls ConTaxi-Android*.zip 2>/dev/null | sort -V | tail -n 1)"
+          fi
+          if [ -z "$ZIP" ] || [ ! -f "$ZIP" ]; then
+            echo "::error::Nessuno zip ConTaxi-Android*.zip trovato nella root del repository"
+            exit 1
+          fi
+          echo "Uso lo zip: $ZIP"
+          rm -rf project && mkdir project
+          unzip -q "$ZIP" -d project
+          # il progetto può stare nella root dello zip o dentro una sola cartella
+          ROOT="$(dirname "$(find project -maxdepth 3 -name settings.gradle | head -n 1)")"
+          if [ -z "$ROOT" ] || [ ! -f "$ROOT/settings.gradle" ]; then
+            echo "::error::settings.gradle non trovato nello zip"
+            exit 1
+          fi
+          echo "root=$ROOT" >> "$GITHUB_OUTPUT"
+          echo "zip=$ZIP" >> "$GITHUB_OUTPUT"
+          echo "Progetto in: $ROOT"
+
+      - name: Installa Java 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Gradle 8.9
+      - name: Installa Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-35 build-tools;35.0.0'
+
+      - name: Installa Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Estrai lo zip del progetto
-        id: proj
-        run: |
-          zip=$(find . -maxdepth 2 -iname '*.zip' -not -path './.git/*' | head -n1)
-          if [ -z "$zip" ]; then
-            echo "Nessuno zip trovato:"; ls -la; exit 1
-          fi
-          echo "Zip: $zip"
-          mkdir -p "$RUNNER_TEMP/src"
-          unzip -q -o "$zip" -d "$RUNNER_TEMP/src"
-          f=$(find "$RUNNER_TEMP/src" -name settings.gradle | head -n1)
-          if [ -z "$f" ]; then
-            echo "settings.gradle non trovato nello zip:"; ls -R "$RUNNER_TEMP/src" | head -50; exit 1
-          fi
-          dir=$(dirname "$f")
-          chmod +x "$dir/gradlew" || true
-          echo "Progetto in: $dir"
-          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+      - name: Compila l'APK
+        working-directory: ${{ steps.unzip.outputs.root }}
+        run: gradle assembleDebug --no-daemon --stacktrace
 
-      - name: Build debug APK
-        working-directory: ${{ steps.proj.outputs.dir }}
-        run: gradle assembleDebug --console=plain
-
-      - name: Upload APK
+      - name: Carica l'APK
         uses: actions/upload-artifact@v4
         with:
           name: ConTaxi-apk
-          path: ${{ steps.proj.outputs.dir }}/app/build/outputs/apk/debug/*.apk
+          path: ${{ steps.unzip.outputs.root }}/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 30
